@@ -1,0 +1,19 @@
+[braid]
+url = "http://127.0.0.1:8397/"
+
+[power_meter]
+wavelength_nm = 625
+device_address = ""        # optional; if blank, auto-select the first PM100D device found
+sensor_diameter_mm = 9.5   # active area diameter, used to compute uW/mm^2
+
+[leds]
+square_side_mm = 100.0     # distance between adjacent LEDs, for validation in analyze.py
+
+[light]
+enabled = true
+port = "/dev/opto_trigger"
+baud_rate = 115200
+color = "red"
+intensity = 128            # 0-255, matches firmware's PWM range
+on_duration_ms = 300
+period_s = 10.0            # time between the start of successive pulses
