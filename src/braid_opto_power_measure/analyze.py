@@ -97,3 +97,77 @@ def add_irradiance(aligned: pd.DataFrame, sensor_diameter_mm: float) -> pd.DataF
         lambda p: power_to_irradiance_uw_per_mm2(p, sensor_diameter_mm)
     )
     return aligned
+
+
+import argparse
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+from .record import load_config
+
+
+def split_by_light_state(aligned: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    light_on = aligned[aligned["light_on"] == 1]
+    light_off = aligned[aligned["light_on"] == 0]
+    return light_on, light_off
+
+
+def plot_heatmap(aligned: pd.DataFrame, output_path: Path) -> None:
+    fig, ax = plt.subplots()
+    hb = ax.hexbin(
+        aligned["x_mm"], aligned["y_mm"], C=aligned["irradiance_uw_mm2"],
+        reduce_C_function=np.mean, gridsize=30,
+    )
+    fig.colorbar(hb, ax=ax, label="Irradiance (uW/mm^2)")
+    ax.set_xlabel("x (mm)")
+    ax.set_ylabel("y (mm)")
+    fig.savefig(output_path)
+    plt.close(fig)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("session_dir", type=Path)
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--tolerance-s", type=float, default=0.02)
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    positions = pd.read_csv(args.session_dir / "braid_positions.csv")
+    power = load_power(args.session_dir / "power.csv")
+
+    centroids = compute_centroids(positions, expected_count=4)
+    warnings = count_geometry_warnings(positions, config["leds"]["square_side_mm"])
+    if warnings:
+        print(f"warning: {warnings} frame(s) had LED geometry deviating from the configured square")
+
+    aligned = align_positions_and_power(centroids, power, tolerance_s=args.tolerance_s)
+    dropped = len(centroids) - len(aligned)
+    if dropped:
+        print(f"warning: {dropped} position sample(s) had no power reading within tolerance")
+
+    aligned = add_irradiance(aligned, config["power_meter"]["sensor_diameter_mm"])
+    light_on_rows, light_off_rows = split_by_light_state(aligned)
+
+    output_dir = args.output_dir or args.session_dir
+    if len(light_on_rows) > 0:
+        path = output_dir / "heatmap_light_on.png"
+        plot_heatmap(light_on_rows, path)
+        print(f"light-ON heatmap saved to {path}")
+    else:
+        print("no light-ON samples found; skipping heatmap_light_on.png")
+
+    if len(light_off_rows) > 0:
+        path = output_dir / "heatmap_light_off.png"
+        plot_heatmap(light_off_rows, path)
+        print(f"light-OFF heatmap saved to {path}")
+    else:
+        print("no light-OFF samples found; skipping heatmap_light_off.png")
+
+
+if __name__ == "__main__":
+    main()

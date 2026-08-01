@@ -90,3 +90,25 @@ def test_add_irradiance_uses_sensor_area():
     aligned = pd.DataFrame({"power_w": [1.0]})
     result = add_irradiance(aligned, sensor_diameter_mm=2.0)
     assert result["irradiance_uw_mm2"].iloc[0] == pytest.approx(1e6 / math.pi)
+
+
+from braid_opto_power_measure.analyze import split_by_light_state, plot_heatmap
+
+
+def test_split_by_light_state_separates_rows():
+    aligned = pd.DataFrame({"x_mm": [0, 1, 2], "light_on": [1, 0, 1]})
+    light_on, light_off = split_by_light_state(aligned)
+    assert list(light_on["x_mm"]) == [0, 2]
+    assert list(light_off["x_mm"]) == [1]
+
+
+def test_plot_heatmap_creates_output_file(tmp_path):
+    aligned = pd.DataFrame({
+        "x_mm": [0, 10, 20, 0, 10, 20],
+        "y_mm": [0, 0, 0, 10, 10, 10],
+        "irradiance_uw_mm2": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    })
+    output_path = tmp_path / "heatmap.png"
+    plot_heatmap(aligned, output_path)
+    assert output_path.exists()
+    assert output_path.stat().st_size > 0
