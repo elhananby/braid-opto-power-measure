@@ -20,9 +20,22 @@ class PowerReader:
         devices = self._device.list_devices()
         if not devices:
             raise RuntimeError("no PM100D devices found")
-        addr = device_address or devices[0][0]
-        self._device.connect_device(device_addr=addr)
-        self._device.wavelength = wavelength_nm
+
+        candidates = [device_address] if device_address else [dev[0] for dev in devices]
+        last_error: ValueError | None = None
+        for addr in candidates:
+            self._device.connect_device(device_addr=addr)
+            try:
+                self._device.wavelength = wavelength_nm
+                break
+            except ValueError as exc:
+                last_error = exc
+                self._device.disconnect_device()
+        else:
+            raise RuntimeError(
+                f"No PM100D device among {candidates} supports wavelength_nm={wavelength_nm} "
+                f"(last error: {last_error})"
+            )
 
     def read(self) -> PowerReading:
         power, units = self._device.power

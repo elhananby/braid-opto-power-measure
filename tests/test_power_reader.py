@@ -21,3 +21,12 @@ def test_power_reader_raises_if_no_matching_device():
         pass
     else:
         raise AssertionError("expected ValueError for an unknown device address")
+
+
+def test_power_reader_virtual_mode_auto_selects_compatible_device_for_default_wavelength():
+    reader = PowerReader(wavelength_nm=625, virtual=True)
+    try:
+        reading = reader.read()
+        assert reading.power_units == "W"
+    finally:
+        reader.close()
