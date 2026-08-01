@@ -170,3 +170,72 @@ def test_run_light_cycle_stops_after_max_consecutive_failures():
 
     assert stop_event.is_set()
     assert light_state.is_on is False
+
+
+import tomllib
+
+import requests
+
+from braid_opto_power_measure import record
+from braid_opto_power_measure.record import build_session_metadata, write_session_metadata
+
+
+def test_iter_braid_events_retries_transient_connection_errors(monkeypatch):
+    monkeypatch.setattr(record, "RETRY_BACKOFF_S", 0.01)
+    calls = {"count": 0}
+
+    def fake_stream(braid_url, stop_event):
+        calls["count"] += 1
+        if calls["count"] < 2:
+            raise requests.exceptions.ConnectionError("simulated disconnect")
+        yield {"trigger_timestamp": 1.0, "msg": {"Death": 1}}
+
+    monkeypatch.setattr(record, "_stream_braid_events", fake_stream)
+    stop_event = threading.Event()
+
+    events = list(record.iter_braid_events("http://example/", stop_event))
+
+    assert events == [{"trigger_timestamp": 1.0, "msg": {"Death": 1}}]
+    assert calls["count"] == 2
+    assert not stop_event.is_set()
+
+
+def test_iter_braid_events_stops_after_max_consecutive_failures(monkeypatch):
+    monkeypatch.setattr(record, "RETRY_BACKOFF_S", 0.01)
+
+    def fake_stream(braid_url, stop_event):
+        raise requests.exceptions.ConnectionError("simulated disconnect")
+        yield  # pragma: no cover - unreachable; keeps this a generator function
+
+    monkeypatch.setattr(record, "_stream_braid_events", fake_stream)
+    stop_event = threading.Event()
+
+    events = list(record.iter_braid_events("http://example/", stop_event))
+
+    assert events == []
+    assert stop_event.is_set()
+
+
+def test_build_session_metadata_reflects_config_and_light_enabled():
+    config = {
+        "power_meter": {"wavelength_nm": 625, "sensor_diameter_mm": 9.5, "device_address": ""},
+        "light": {
+            "enabled": True, "port": "/dev/opto_trigger", "baud_rate": 115200,
+            "color": "red", "intensity": 128, "on_duration_ms": 300, "period_s": 10.0,
+        },
+    }
+    metadata = build_session_metadata(config, light_enabled=False)
+    assert metadata["light"]["enabled"] is False
+    assert metadata["light"]["intensity"] == 128
+    assert metadata["power_meter"]["wavelength_nm"] == 625
+
+
+def test_write_session_metadata_writes_valid_toml(tmp_path):
+    metadata = {
+        "power_meter": {"wavelength_nm": 625, "sensor_diameter_mm": 9.5},
+        "light": {"enabled": True, "color": "red", "intensity": 128, "on_duration_ms": 300, "period_s": 10.0},
+    }
+    write_session_metadata(tmp_path, metadata)
+    with open(tmp_path / "session_metadata.toml", "rb") as f:
+        loaded = tomllib.load(f)
+    assert loaded == metadata

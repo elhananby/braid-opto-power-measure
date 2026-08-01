@@ -101,3 +101,161 @@ def run_light_cycle(
         stop_event.wait(on_duration_s)
         light_state.is_on = False
         stop_event.wait(max(0.0, period_s - on_duration_s))
+
+
+import argparse
+import json
+import signal
+import threading
+import tomllib
+
+import requests
+import tomli_w
+
+from .braid_events import parse_sse_chunk
+from .light_controller import LightController
+from .power_reader import PowerReader
+
+COOKIE_JAR_FNAME = "braid-cookies.json"
+RETRY_BACKOFF_S = 1.0
+
+
+def iter_braid_events(braid_url: str, stop_event: Event):
+    """Connect to braid's SSE stream and yield parsed envelopes until stop_event is set.
+
+    Reconnects on transient connection errors, up to MAX_CONSECUTIVE_FAILURES times,
+    then gives up and sets stop_event.
+    """
+    failures = 0
+    while not stop_event.is_set():
+        try:
+            yield from _stream_braid_events(braid_url, stop_event)
+            return
+        except requests.exceptions.RequestException:
+            failures += 1
+            if failures >= MAX_CONSECUTIVE_FAILURES:
+                stop_event.set()
+                return
+            stop_event.wait(RETRY_BACKOFF_S)
+
+
+def _stream_braid_events(braid_url: str, stop_event: Event):
+    session = requests.Session()
+    if Path(COOKIE_JAR_FNAME).is_file():
+        with open(COOKIE_JAR_FNAME) as f:
+            session.cookies.update(requests.utils.cookiejar_from_dict(json.load(f)))
+
+    r = session.get(braid_url)
+    r.raise_for_status()
+    with open(COOKIE_JAR_FNAME, "w") as f:
+        json.dump(requests.utils.dict_from_cookiejar(session.cookies), f)
+
+    response = session.get(
+        braid_url + "events", stream=True, headers={"Accept": "text/event-stream"},
+    )
+    for chunk in response.iter_content(chunk_size=None, decode_unicode=True):
+        if stop_event.is_set():
+            response.close()
+            return
+        yield parse_sse_chunk(chunk)
+
+
+def load_config(path: Path) -> dict:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def build_session_metadata(config: dict, light_enabled: bool) -> dict:
+    return {
+        "power_meter": {
+            "wavelength_nm": config["power_meter"]["wavelength_nm"],
+            "sensor_diameter_mm": config["power_meter"]["sensor_diameter_mm"],
+        },
+        "light": {
+            "enabled": light_enabled,
+            "color": config["light"]["color"],
+            "intensity": config["light"]["intensity"],
+            "on_duration_ms": config["light"]["on_duration_ms"],
+            "period_s": config["light"]["period_s"],
+        },
+    }
+
+
+def write_session_metadata(session_dir: Path, metadata: dict) -> None:
+    with open(session_dir / "session_metadata.toml", "wb") as f:
+        tomli_w.dump(metadata, f)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--session-name", required=True)
+    parser.add_argument("--duration", type=float, default=None,
+                         help="stop automatically after this many seconds; omit to run until Ctrl+C")
+    parser.add_argument("--output-dir", type=Path, default=Path("sessions"))
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    parser.add_argument("--virtual", action="store_true",
+                         help="use a simulated power meter instead of real hardware (for dry runs)")
+    parser.add_argument("--no-light", action="store_true",
+                         help="disable the light-cycling thread (e.g. ambient-only sweep, no Arduino connected)")
+    parser.add_argument("--virtual-light", action="store_true",
+                         help="use a simulated light controller instead of real hardware (for dry runs)")
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    session_dir = make_session_dir(args.output_dir, args.session_name)
+
+    light_enabled = config["light"]["enabled"] and not args.no_light
+    write_session_metadata(session_dir, build_session_metadata(config, light_enabled))
+
+    stop_event = Event()
+    if args.duration:
+        threading.Timer(args.duration, stop_event.set).start()
+    signal.signal(signal.SIGINT, lambda signum, frame: stop_event.set())
+
+    power_reader = PowerReader(
+        wavelength_nm=config["power_meter"]["wavelength_nm"],
+        device_address=config["power_meter"].get("device_address", ""),
+        virtual=args.virtual,
+    )
+    light_state = LightState()
+
+    threads = [
+        threading.Thread(
+            target=write_position_rows,
+            args=(iter_braid_events(config["braid"]["url"], stop_event),
+                  session_dir / "braid_positions.csv", stop_event),
+        ),
+        threading.Thread(
+            target=write_power_rows,
+            args=(power_reader, session_dir / "power.csv", stop_event, light_state),
+        ),
+    ]
+
+    light_controller = None
+    if light_enabled:
+        light_controller = LightController(
+            port=config["light"]["port"],
+            baud_rate=config["light"]["baud_rate"],
+            virtual=args.virtual_light,
+        )
+        threads.append(threading.Thread(
+            target=run_light_cycle,
+            args=(light_controller, config["light"]["on_duration_ms"],
+                  config["light"]["period_s"], config["light"]["intensity"],
+                  light_state, stop_event),
+        ))
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    power_reader.close()
+    if light_controller is not None:
+        light_controller.close()
+
+    print(f"Session saved to {session_dir}")
+
+
+if __name__ == "__main__":
+    main()
