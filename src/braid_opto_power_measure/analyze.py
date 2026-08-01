@@ -7,6 +7,8 @@ from typing import Iterator
 
 import pandas as pd
 
+from .units import dbm_to_watts, power_to_irradiance_uw_per_mm2
+
 
 def frame_groups_with_n_objects(
     positions: pd.DataFrame, expected_count: int
@@ -62,3 +64,36 @@ def count_geometry_warnings(
         if not validate_square_geometry(points_mm, square_side_mm, tolerance_frac):
             warnings += 1
     return warnings
+
+
+def load_power(csv_path: Path) -> pd.DataFrame:
+    df = pd.read_csv(csv_path)
+    df["power_w"] = df.apply(
+        lambda row: row["power"] if row["power_units"] == "W" else dbm_to_watts(row["power"]),
+        axis=1,
+    )
+    return df
+
+
+def align_positions_and_power(
+    centroids: pd.DataFrame, power: pd.DataFrame, tolerance_s: float = 0.02
+) -> pd.DataFrame:
+    centroids_sorted = centroids.sort_values("trigger_timestamp")
+    power_sorted = power.sort_values("wall_clock_ts")
+    merged = pd.merge_asof(
+        centroids_sorted,
+        power_sorted,
+        left_on="trigger_timestamp",
+        right_on="wall_clock_ts",
+        direction="nearest",
+        tolerance=tolerance_s,
+    )
+    return merged.dropna(subset=["power_w"])
+
+
+def add_irradiance(aligned: pd.DataFrame, sensor_diameter_mm: float) -> pd.DataFrame:
+    aligned = aligned.copy()
+    aligned["irradiance_uw_mm2"] = aligned["power_w"].apply(
+        lambda p: power_to_irradiance_uw_per_mm2(p, sensor_diameter_mm)
+    )
+    return aligned
