@@ -141,6 +141,10 @@ def main():
     power = load_power(args.session_dir / "power.csv")
 
     centroids = compute_centroids(positions, expected_count=4)
+    if centroids.empty:
+        print("no frames with exactly 4 tracked objects -- nothing to analyze")
+        return
+
     warnings = count_geometry_warnings(positions, config["leds"]["square_side_mm"])
     if warnings:
         print(f"warning: {warnings} frame(s) had LED geometry deviating from the configured square")

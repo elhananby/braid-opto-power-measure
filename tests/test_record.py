@@ -4,6 +4,9 @@ from threading import Event
 
 from braid_opto_power_measure.record import make_session_dir, write_position_rows
 
+import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -252,3 +255,39 @@ def test_iter_sse_frames_reassembles_arbitrarily_split_chunks():
         'event: braid\ndata: {"a": 1}',
         'event: braid\ndata: {"a": 2}',
     ]
+
+
+def test_main_exits_promptly_on_sigint_before_duration_elapses(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("""
+[braid]
+url = "http://127.0.0.1:1/"
+
+[power_meter]
+wavelength_nm = 625
+device_address = ""
+sensor_diameter_mm = 9.5
+
+[leds]
+square_side_mm = 100.0
+
+[light]
+enabled = false
+port = ""
+baud_rate = 115200
+color = "red"
+intensity = 128
+on_duration_ms = 300
+period_s = 10.0
+""")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "braid_opto_power_measure.record",
+         "--session-name", "sigint_test", "--duration", "30",
+         "--virtual", "--no-light",
+         "--output-dir", str(tmp_path / "sessions"),
+         "--config", str(config_path)],
+        cwd=tmp_path,
+    )
+    time.sleep(1.0)
+    proc.send_signal(signal.SIGINT)
+    proc.wait(timeout=5)  # would previously hang until the full 30s duration (or need SIGKILL)

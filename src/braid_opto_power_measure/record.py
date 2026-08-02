@@ -51,7 +51,8 @@ class LightState:
 
 
 def write_power_rows(
-    power_reader, csv_path: Path, stop_event: Event, light_state: "LightState | None" = None
+    power_reader, csv_path: Path, stop_event: Event, light_state: "LightState | None" = None,
+    poll_interval_s: float = 0.01,
 ) -> int:
     rows_written = 0
     consecutive_failures = 0
@@ -76,19 +77,20 @@ def write_power_rows(
             })
             f.flush()
             rows_written += 1
+            stop_event.wait(poll_interval_s)
     return rows_written
 
 
 def run_light_cycle(
     controller, on_duration_ms: int, period_s: float, intensity: int,
-    light_state: LightState, stop_event: Event,
+    light_state: LightState, stop_event: Event, color: str = "red",
 ) -> None:
     on_duration_s = on_duration_ms / 1000
     consecutive_failures = 0
     while not stop_event.is_set():
         light_state.is_on = True
         try:
-            controller.pulse(on_duration_ms, intensity)
+            controller.pulse(on_duration_ms, intensity, color)
         except Exception:
             light_state.is_on = False
             consecutive_failures += 1
@@ -168,7 +170,8 @@ def _stream_braid_events(braid_url: str, stop_event: Event):
     response = session.get(
         braid_url + "events", stream=True, headers={"Accept": "text/event-stream"},
     )
-    for frame in _iter_sse_frames(response.iter_content(chunk_size=1, decode_unicode=True)):
+    response.raise_for_status()
+    for frame in _iter_sse_frames(response.iter_content(chunk_size=8192, decode_unicode=True)):
         if stop_event.is_set():
             response.close()
             return
@@ -201,6 +204,18 @@ def write_session_metadata(session_dir: Path, metadata: dict) -> None:
         tomli_w.dump(metadata, f)
 
 
+def _guarded(target, stop_event: Event, *args) -> None:
+    """Run target(*args); always sets stop_event afterward (success or exception).
+
+    Ensures an unexpected exception in one recording thread doesn't leave the
+    other threads silently running against a dead one.
+    """
+    try:
+        target(*args)
+    finally:
+        stop_event.set()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--session-name", required=True)
@@ -214,6 +229,8 @@ def main():
                          help="disable the light-cycling thread (e.g. ambient-only sweep, no Arduino connected)")
     parser.add_argument("--virtual-light", action="store_true",
                          help="use a simulated light controller instead of real hardware (for dry runs)")
+    parser.add_argument("--power-interval", type=float, default=0.01,
+                         help="minimum seconds between power meter reads (default: 0.01)")
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -223,51 +240,63 @@ def main():
     write_session_metadata(session_dir, build_session_metadata(config, light_enabled))
 
     stop_event = Event()
-    if args.duration:
-        threading.Timer(args.duration, stop_event.set).start()
+    timer = None
+    if args.duration is not None:
+        timer = threading.Timer(args.duration, stop_event.set)
+        timer.daemon = True
+        timer.start()
     signal.signal(signal.SIGINT, lambda signum, frame: stop_event.set())
 
-    power_reader = PowerReader(
-        wavelength_nm=config["power_meter"]["wavelength_nm"],
-        device_address=config["power_meter"].get("device_address", ""),
-        virtual=args.virtual,
-    )
-    light_state = LightState()
-
-    threads = [
-        threading.Thread(
-            target=write_position_rows,
-            args=(iter_braid_events(config["braid"]["url"], stop_event),
-                  session_dir / "braid_positions.csv", stop_event),
-        ),
-        threading.Thread(
-            target=write_power_rows,
-            args=(power_reader, session_dir / "power.csv", stop_event, light_state),
-        ),
-    ]
-
+    power_reader = None
     light_controller = None
-    if light_enabled:
-        light_controller = LightController(
-            port=config["light"]["port"],
-            baud_rate=config["light"]["baud_rate"],
-            virtual=args.virtual_light,
+    try:
+        power_reader = PowerReader(
+            wavelength_nm=config["power_meter"]["wavelength_nm"],
+            device_address=config["power_meter"].get("device_address", ""),
+            virtual=args.virtual,
         )
-        threads.append(threading.Thread(
-            target=run_light_cycle,
-            args=(light_controller, config["light"]["on_duration_ms"],
-                  config["light"]["period_s"], config["light"]["intensity"],
-                  light_state, stop_event),
-        ))
+        light_state = LightState()
 
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+        threads = [
+            threading.Thread(
+                target=_guarded,
+                args=(write_position_rows, stop_event,
+                      iter_braid_events(config["braid"]["url"], stop_event),
+                      session_dir / "braid_positions.csv", stop_event),
+            ),
+            threading.Thread(
+                target=_guarded,
+                args=(write_power_rows, stop_event,
+                      power_reader, session_dir / "power.csv", stop_event, light_state,
+                      args.power_interval),
+            ),
+        ]
 
-    power_reader.close()
-    if light_controller is not None:
-        light_controller.close()
+        if light_enabled:
+            light_controller = LightController(
+                port=config["light"]["port"],
+                baud_rate=config["light"]["baud_rate"],
+                virtual=args.virtual_light,
+            )
+            threads.append(threading.Thread(
+                target=_guarded,
+                args=(run_light_cycle, stop_event,
+                      light_controller, config["light"]["on_duration_ms"],
+                      config["light"]["period_s"], config["light"]["intensity"],
+                      light_state, stop_event, config["light"]["color"]),
+            ))
+
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        if timer is not None:
+            timer.cancel()
+        if power_reader is not None:
+            power_reader.close()
+        if light_controller is not None:
+            light_controller.close()
 
     print(f"Session saved to {session_dir}")
 
