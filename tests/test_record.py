@@ -239,3 +239,16 @@ def test_write_session_metadata_writes_valid_toml(tmp_path):
     with open(tmp_path / "session_metadata.toml", "rb") as f:
         loaded = tomllib.load(f)
     assert loaded == metadata
+
+
+from braid_opto_power_measure.record import _iter_sse_frames
+
+
+def test_iter_sse_frames_reassembles_arbitrarily_split_chunks():
+    raw = 'event: braid\ndata: {"a": 1}\n\nevent: braid\ndata: {"a": 2}\n\n'
+    pieces = [raw[i : i + 3] for i in range(0, len(raw), 3)]  # arbitrary 3-char chunks
+    frames = list(_iter_sse_frames(pieces))
+    assert frames == [
+        'event: braid\ndata: {"a": 1}',
+        'event: braid\ndata: {"a": 2}',
+    ]

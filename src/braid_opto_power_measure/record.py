@@ -139,6 +139,21 @@ def iter_braid_events(braid_url: str, stop_event: Event):
             stop_event.wait(RETRY_BACKOFF_S)
 
 
+def _iter_sse_frames(chunks: Iterable[str]):
+    """Reassemble arbitrarily-sized string pieces into complete SSE frames.
+
+    `response.iter_content()` chunks don't respect the SSE frame delimiter
+    (a blank line, i.e. "\n\n") — a chunk boundary can fall in the middle of
+    a frame. This buffers pieces until each complete frame is available.
+    """
+    buffer = ""
+    for piece in chunks:
+        buffer += piece
+        while "\n\n" in buffer:
+            frame, buffer = buffer.split("\n\n", 1)
+            yield frame
+
+
 def _stream_braid_events(braid_url: str, stop_event: Event):
     session = requests.Session()
     if Path(COOKIE_JAR_FNAME).is_file():
@@ -153,11 +168,11 @@ def _stream_braid_events(braid_url: str, stop_event: Event):
     response = session.get(
         braid_url + "events", stream=True, headers={"Accept": "text/event-stream"},
     )
-    for chunk in response.iter_content(chunk_size=None, decode_unicode=True):
+    for frame in _iter_sse_frames(response.iter_content(chunk_size=1, decode_unicode=True)):
         if stop_event.is_set():
             response.close()
             return
-        yield parse_sse_chunk(chunk)
+        yield parse_sse_chunk(frame)
 
 
 def load_config(path: Path) -> dict:
