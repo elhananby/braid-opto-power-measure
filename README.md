@@ -169,3 +169,7 @@ Hardware-adjacent modules (`power_reader.py`, `light_controller.py`) are tested
 against real simulated-device modes (`virtual=True` / `loop://`), not mocks, so
 the test suite exercises the actual driver code paths without needing the PM100D
 or Arduino attached.
+
+## License
+
+BSD 3-Clause — see [LICENSE](LICENSE).
