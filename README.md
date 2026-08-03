@@ -59,7 +59,7 @@ url = "http://127.0.0.1:8397/"
 
 [power_meter]
 wavelength_nm = 625
-device_address = ""        # blank = auto-select the first PM100D found
+device_address = ""        # blank = auto-select the first connected PM100D that supports wavelength_nm
 sensor_diameter_mm = 9.5
 
 [leds]
@@ -115,6 +115,7 @@ already running for another reason.
 | `--virtual` | off | Simulate the power meter (no real PM100D needed) |
 | `--no-light` | off | Disable light cycling (ambient-only sweep, no Arduino needed) |
 | `--virtual-light` | off | Simulate the light controller (no real Arduino needed) |
+| `--power-interval` | `0.01` | Minimum seconds between power meter reads |
 
 Stop recording any time with Ctrl+C — everything already written to disk is kept.
 
@@ -145,6 +146,9 @@ Either file is skipped if the session has no samples in that state (e.g. a
 `--no-light` session only produces `heatmap_light_off.png`). Warnings are
 printed if the 4 LEDs' geometry deviated significantly from the configured
 square, or if some position samples had no power reading within tolerance.
+If *no* frame in the whole session has exactly 4 tracked objects (e.g. an
+LED was occluded throughout, or braid was tracking the wrong config),
+`analyze` prints a message and exits without writing any heatmaps.
 
 ## Project layout
 
