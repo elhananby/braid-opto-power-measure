@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Measures the spatial distribution of optical power in a fly-tracking arena using braid and a Thorlabs PM100D power meter"
 readme = "README.md"
 requires-python = ">=3.14"
-license = "BSD-3-Clause"
+license = "GPL-3.0-only"
 authors = [
     { name = "Elhanan Buchsbaum", email = "elhanan.buchsbaum@mpinb.mpg.de" },
 ]

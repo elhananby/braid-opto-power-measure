@@ -172,4 +172,4 @@ or Arduino attached.
 
 ## License
 
-BSD 3-Clause — see [LICENSE](LICENSE).
+GPLv3 — see [LICENSE](LICENSE).
